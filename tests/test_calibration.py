@@ -283,6 +283,19 @@ def test_only_verified_exact_rows_claim_measured_confidence(db):
     assert cal.adjust("vllm", "r", "h", est(10 * GIB)).confidence == "measured"
 
 
+def test_incomplete_reading_does_not_displace_a_complete_one(db):
+    """A vLLM log without the non-torch line undercounts (e.g. CPU-offloaded tables on GB10): the newest complete
+    reading of the configuration still sizes it, and with no complete reading the newest one does."""
+    cal = Calibration(db)
+    cal.record("vllm", "r", "h", 10 * GIB, 20 * GIB, method="engine_log", quality="verified", detail={"complete": True})
+    cal.record("vllm", "r", "h", 10 * GIB, 11 * GIB, method="engine_log", quality="disputed_high",
+               detail={"complete": False})
+    a = cal.adjust("vllm", "r", "h", est(10 * GIB))
+    assert a.total == int(20 * GIB * 1.05) and a.confidence == "measured"
+    cal.record("vllm", "r", "h2", 10 * GIB, 12 * GIB, method="engine_log", quality="verified", detail={"complete": False})
+    assert cal.adjust("vllm", "r", "h2", est(10 * GIB)).total == int(12 * GIB * 1.05)
+
+
 # ---- review round 2: disputed_high excess must be confirmed and capped ----
 async def _overshoot_launches(stack, extras):
     from dgxmm.memory.estimate import vllm_gpu_util
