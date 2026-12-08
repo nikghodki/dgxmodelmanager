@@ -61,6 +61,11 @@ def _usable(r: MemoryCalibration) -> bool:
     return not r.oom and r.method in RELIABLE_METHODS and r.measured_bytes > 0 and r.quality != "disputed"
 
 
+def _complete(r: MemoryCalibration) -> bool:
+    """The engine log accounted for its whole footprint (rows recorded before complete was stored count as so)."""
+    return (r.detail or {}).get("complete", True)
+
+
 def delta_quality_of(r: MemoryCalibration | None) -> str | None:
     """The MemAvailable cross-check's verdict (``quality`` as recorded; kept in ``reading`` once labelled)."""
     if r is None:
@@ -122,7 +127,10 @@ class Calibration:
             return est
         same = [r for r in rows if r.config_hash == config_hash]
         oom_pending = bool(same) and same[0].oom
-        exact = next((r for r in same if not r.oom), None)
+        # A reading whose log lacked the engine's non-torch accounting (vLLM without its "Actual usage" line) is a
+        # lower bound that can sit far below the real footprint: it never displaces a complete one of this config.
+        measured = [r for r in same if not r.oom]
+        exact = next((r for r in measured if _complete(r)), None) or next(iter(measured), None)
         if exact:
             # Controller ruling: never lower the estimate. Only a MemAvailable-verified row claims "measured".
             new_total = max(int(exact.measured_bytes * 1.05), est.total)
