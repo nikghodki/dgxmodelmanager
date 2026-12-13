@@ -9,9 +9,9 @@ from dgxmm.decider import registry
 from dgxmm.decider.registry import FeatureSpec, all_features, get, groups, register
 
 SHIPPED = {"diagnosis": 0.8, "parser": 0.8, "plan": 0.6, "kind": 0.8, "workload": 0.75}
-CALIBRATED = {"command": 0.7, "health": 0.85, "reading": 0.95}  # recalibrated on the real corpora (docs/decider-evaluation.md)
+CALIBRATED = {"command": 0.7, "health": 0.85, "reading": 0.95, "default_model": 1.0}  # recalibrated on the real corpora (docs/decider-evaluation.md)
 NEW = ["health", "config", "compat", "draft", "engine", "command", "schedule", "reading", "tuning", "routing",
-       "remote_code"]
+       "remote_code", "default_model"]
 
 
 def test_shipped_features_keep_names_groups_and_thresholds():
@@ -32,10 +32,10 @@ def test_new_features_are_preregistered(name):
     s = get(name)
     assert s.group == name and s.label and s.description
     assert s.default_threshold == CALIBRATED.get(name, 0.8)
-    assert s.needs_model is (name != "tuning")
+    assert s.needs_model is (name not in ("tuning", "default_model"))
 
 
-def test_settings_groups_are_the_sixteen_features_in_display_order():
+def test_settings_groups_are_the_seventeen_features_in_display_order():
     assert [s.name for s in groups()] == list(SHIPPED) + NEW
     assert registry.DEFAULT_THRESHOLDS == {s.name: s.default_threshold for s in groups()}
 

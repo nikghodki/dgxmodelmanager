@@ -42,7 +42,7 @@ DGXMM, with a hand-labelled "golden set" of 70 questions (diagnosis, parser, pla
 items and 24 parser items with option descriptions. The golden set is not part of the repository. "First build"
 means the first version of a feature, before the fixes described in its section.
 
-## Overview: all 16 features
+## Overview: all 17 features
 
 One row per feature switch on the Decision model page, at its default threshold (`dgxmm/decider/registry.py`).
 
@@ -64,6 +64,7 @@ One row per feature switch on the Decision model page, at its default threshold 
 | tuning | rules only | synthetic feedback histories | rules only | — | — | not applicable |
 | routing | 0.8 | 47 judged cases | 0.28 / 1.00 | 1.00 (20, 0.84) | 1.00 / 1.00 (0.90) | no |
 | remote_code | 0.8 | 56 scans (25 real, 31 synthetic), and 4 later samples checked by rules only | 0.45 / 1.00 | 1.00 (29, 0.88) | 0.96 / 1.00 (0.93) | no; it can only add a warning |
+| default_model | rules only | not evaluated (no model calls) | rules only | — | — | not applicable |
 
 **Where it falls short.** Only kind, compat (by its rules), command, and the health and engine pipelines meet the
 target at the Wilson lower bound. Everywhere else every accepted answer was right, but the samples are too small

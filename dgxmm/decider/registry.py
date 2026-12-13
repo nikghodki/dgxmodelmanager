@@ -183,3 +183,6 @@ register(FeatureSpec("routing", "routing", "Routing advice",
 register(FeatureSpec("remote_code", "remote_code", "Remote-code risk",
                      "Scan a repo's custom code before trust_remote_code runs it, and flag unusual code.", 0.8,
                      viewer_visible=False))
+register(FeatureSpec("default_model", "default_model", "Fleet default",
+                     "Track the LiteLLM model name \"default\" and warn when no deployment owns it.", 1.0,
+                     needs_model=False, viewer_visible=False))
