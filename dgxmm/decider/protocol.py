@@ -44,6 +44,7 @@ from dgxmm.decider.types import Decision, Option
 # - routing 0.8: 47 judged cases (34 with several candidates). At >= 0.8 the model was right 20/20 (Wilson lower
 #   bound 0.84); with the deterministic ranking below it the pipeline matched the judged answer in 34/34.
 # - tuning: rules only (no threshold of its own); tested on synthetic feedback histories.
+# - default_model: rules only (no threshold of its own); tracks the fleet default, never asks the model.
 # - command 0.7: 190 hand-written commands (corpus command/): top-1 precision 1.00 at every threshold from 0.3 (Wilson lower
 #   bound 0.97 at 0.7, coverage 0.94); kept at 0.7 so genuinely ambiguous targets are offered as a choice.
 # - schedule 0.8: 60 weekly-pattern cases; with the rules skipping one-week and short-window candidates, every model

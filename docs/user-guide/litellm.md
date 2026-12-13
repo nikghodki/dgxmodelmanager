@@ -59,6 +59,15 @@ LiteLLM page (the other entry's host is shown to admins only, on the deployment'
 themselves once the duplicate is gone. DGXMM never edits or deletes entries it did not create. When LiteLLM's
 model list cannot be read, these checks are skipped and nothing is blocked.
 
+**The fleet default.** Many clients call one model name — `default` — and mean "whatever the fleet's
+main model is". The deployment whose model name (alias) is `default` owns it; DGXMM tracks it and
+warns (a warning insight, and a log line after every sync) when no deployment owns it any more —
+after it is removed or renamed away — because then requests for `default` fail at the gateway.
+DGXMM never picks a replacement by itself. Set one with `GET/POST /api/default-model` (the current
+owner and the candidates, largest context window first, are in the GET; the POST moves the alias),
+or give a deployment the model name `default` like any other. On the host, the homelab's
+`tools/dgxmm-default.sh list|set <name>|check` does the same over DGXMM's admin socket.
+
 **Virtual keys** lists LiteLLM's keys: alias, key prefix, the models it may call ("All models" when
 unrestricted), spend and budget, rate limits, expiry and creation date. Keys need a LiteLLM database; without
 one this part explains how to add it.

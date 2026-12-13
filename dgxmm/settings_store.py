@@ -59,6 +59,11 @@ class SettingsStore:
                     self._cache = {r.key: r.value for r in s.query(AppSetting)}
             return self._cache
 
+    def refresh(self) -> None:
+        """Drop the cache: the next read loads from the database again (a writer outside this store changed it)."""
+        with self._lock:
+            self._cache = None
+
     def get(self, key: str, default: str | None = None) -> str | None:
         return self._load().get(key, default)
 

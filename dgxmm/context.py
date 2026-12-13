@@ -38,6 +38,7 @@ class AppContext:
     watchdog: Any = None
     health: Any = None  # EngineHealth (dgxmm/deployer/health.py)
     litellm: Any = None
+    default_model: Any = None  # DefaultTracker (dgxmm/default_model.py): who owns the fleet default
     catalog: Any = None
     downloads: Any = None
     weights_sync: Any = None  # WeightsSync (dgxmm/nodes/weights_sync.py): copies of snapshots to remote nodes
@@ -220,6 +221,11 @@ def build_context(settings: Settings, client_factory=None) -> AppContext:
     deployer.removal_hooks.append(litellm.on_removed)
     ctx.litellm = litellm
     ctx.background.append(litellm.run)
+
+    from dgxmm.default_model import DefaultTracker
+    ctx.default_model = DefaultTracker(deployer, db, ctx.settings_store, insights=ctx.insights)
+    litellm.listeners.append(ctx.default_model.check)  # after every sync: warn while nothing owns "default"
+    ctx.default_model.check()  # once at startup too (an owner removed before a restart is still missing)
 
     from dgxmm.watchdog import Watchdog
     ctx.watchdog = Watchdog(settings, deployer, events, db)

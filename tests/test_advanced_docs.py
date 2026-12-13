@@ -10,7 +10,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 def _overview_rows() -> dict[str, str]:
     doc = (ROOT / "docs" / "decider-evaluation.md").read_text()
-    section = doc.split("## Overview: all 16 features", 1)[1].split("\n## ", 1)[0]
+    section = doc.split("## Overview: all 17 features", 1)[1].split("\n## ", 1)[0]
     rows = {}
     for line in section.splitlines():
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
@@ -22,7 +22,7 @@ def _overview_rows() -> dict[str, str]:
 def test_overview_has_one_row_per_feature_group_with_its_threshold():
     groups = [g.name for g in registry.groups()]
     rows = _overview_rows()
-    assert sorted(rows) == sorted(groups) and len(rows) == 16
+    assert sorted(rows) == sorted(groups) and len(rows) == 17
     for g in groups:
         spec = registry.get(g)
         want = "rules only" if not spec.needs_model else f"{spec.default_threshold:g}"
@@ -35,6 +35,7 @@ def test_protocol_notes_name_every_advanced_feature_and_its_threshold():
               "remote_code"):
         assert f"# - {g} {registry.get(g).default_threshold:g}" in text, g
     assert "# - tuning: rules only" in text
+    assert "# - default_model: rules only" in text
 
 
 def test_docs_say_a_switch_that_is_off_turns_the_feature_off_except_the_code_scan():

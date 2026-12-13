@@ -21,6 +21,7 @@ from dgxmm.api import decider as decider_api
 from dgxmm.api import decider_features as decider_features_api
 from dgxmm.api import decider_ops as decider_ops_api
 from dgxmm.api import insights as insights_api
+from dgxmm.api import default_model as default_model_api
 from dgxmm.api import deploy_advice as deploy_advice_api
 from dgxmm.api import schedules as schedules_api
 from dgxmm.api import commands as commands_api
@@ -33,7 +34,7 @@ BACKGROUND_STOP_S = 3.0  # how long shutdown waits for cancelled background loop
 
 ROUTERS = [auth_api, users_api, host_api, inventory_api, engines_api, deployments_api, stream_api, audit_api, containers_api, catalog_api, downloads_api, planner_api, metrics_api, integrations_api, decider_api,
            decider_features_api, insights_api, deploy_advice_api, decider_ops_api, schedules_api,
-           commands_api, nodes_api, sso_api]
+           commands_api, nodes_api, sso_api, default_model_api]
 
 
 class BodyLimit:
