@@ -11,7 +11,7 @@ REPO_RE = r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$"
 @dataclass
 class ModelArtifact:
     ref: str                       # HF repo id, or local GGUF path for source="gguf"
-    source: Literal["hf", "gguf"]
+    source: Literal["hf", "gguf", "basalt"]
     local_path: str                # snapshot dir or .gguf file (dgxmm container namespace)
     revision: str | None
     format: Literal["safetensors", "gguf", "other"]

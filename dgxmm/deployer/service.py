@@ -386,7 +386,14 @@ class Deployer:
             return False
         roots = [Path(m.local).resolve() for m in self.settings.gguf_roots] + [Path(self.settings.hf_cache.local).resolve()]
         # Accept if: absolute path, has .gguf suffix, and the resolved path is under an allowed root
-        return p.is_absolute() and p.suffix.lower() == ".gguf" and any(r in p_resolved.parents for r in roots)
+        if p.is_absolute() and p.suffix.lower() == ".gguf" and any(r in p_resolved.parents for r in roots):
+            return True
+        # .basalt packs live under a node's HF cache (<hf_cache>/basalt/<name>.basalt), recorded by the inventory
+        # scanner as the node's host path. Accept an absolute .basalt path under any configured node's cache.
+        if p.is_absolute() and p.suffix.lower() == ".basalt":
+            basalt_roots = [Path(n.hf_cache_host).resolve() for n in self.settings.all_nodes() if n.hf_cache_host]
+            return any(r in p_resolved.parents for r in basalt_roots)
+        return False
 
     def _transition(self, dep_id: int, to: str, message: str = "", log_tail: str | None = None,
                     actor: str | None = None, **fields) -> dict:

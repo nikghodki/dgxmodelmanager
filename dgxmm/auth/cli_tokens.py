@@ -35,6 +35,14 @@ SCOPES: dict[str, frozenset[tuple[str, str]]] = {
         ("GET", "/api/decider/status"), ("POST", "/api/decider/enable"), ("POST", "/api/decider/disable"),
         ("GET", "/api/decider/image"), ("POST", "/api/decider/image/build"), ("POST", "/api/inventory/refresh"),
     }),
+    # Host-side admin automation (a script that already holds the DB + Docker socket): create / inspect / start /
+    # stop / remove deployments and read their logs, plus inventory refresh. Read-only elsewhere. The token is
+    # short-lived, stored only as its SHA-256, accepted only on the admin unix socket, and audited.
+    "deployments": frozenset({
+        ("POST", "/api/deployments"), ("GET", "/api/deployments"),
+        ("POST", "/api/deployments/preview"), ("POST", "/api/deployments/placement-options"),
+        ("POST", "/api/inventory/refresh"),
+    }),
 }
 
 
@@ -83,4 +91,31 @@ def resolve(db: Database, token: str) -> tuple[CliToken, User] | None:
 
 
 def allowed(scope: str, method: str, path: str) -> bool:
-    return (method.upper(), path) in SCOPES.get(scope, frozenset())
+    sc = SCOPES.get(scope, frozenset())
+    if (method.upper(), path) in sc:
+        return True
+    # The "deployments" scope owns the whole /api/deployments/{id} family (inspect, start, stop, remove, logs).
+    # Those carry a dynamic id, so they cannot be listed as exact (method, path) tuples; match the family and
+    # let the method decide. Everything else stays exact.
+    if scope == "deployments" and _in_deployments_family(method.upper(), path):
+        return True
+    return False
+
+
+_DEPLOYMENT_FAMILY_METHODS = frozenset({"GET", "POST", "DELETE", "PATCH", "PUT"})
+
+
+def _in_deployments_family(method: str, path: str) -> bool:
+    """True for /api/deployments/{int-id}[/subpath] under a method the deployer exposes on a single
+    deployment (GET inspect, POST start/stop/restart/wake, DELETE remove, GET logs). Never the collection
+    routes already listed exactly (POST/GET /api/deployments, preview, placement-options)."""
+    if method not in _DEPLOYMENT_FAMILY_METHODS:
+        return False
+    rest = path[len("/api/deployments"):]
+    if not rest.startswith("/"):
+        return False
+    parts = rest[1:].split("/")
+    if not parts or not parts[0].isdigit():  # /api/deployments/<id>...
+        return False
+    # allow at most one action subpath (start, stop, restart, wake, logs, events, metrics, ...)
+    return len(parts) <= 2

@@ -167,11 +167,17 @@ def build_context(settings: Settings, client_factory=None) -> AppContext:
     http = httpx.AsyncClient(timeout=httpx.Timeout(30, connect=5))
     inventory = InventoryService(settings)
     nodes = NodeRegistry(settings, client_factory=client_factory)
+    # basalt packs: local walk + each remote node's HF cache via its probe. node_probe is created a few lines
+    # below, so the remote scanner is late-bound through a getter (None until the probe exists).
+    from dgxmm.inventory.basalt_scan import make_scanner
+    _node_probe_box: dict[str, object] = {}
+    inventory.scanners.append(make_scanner(settings, lambda: _node_probe_box.get("probe")))
     docker = nodes.docker("local")
     engines = build_engines(settings)
     probe = HostProbe(settings, NvmlGpu(), containers=docker.lookup)
     # remote nodes: one NodeProbe, sampled by remote_probe_loop, read by the budget (memory) and deployer (staleness)
     node_probe = NodeProbe(nodes, settings) if any(nodes.is_remote(n) for n in nodes.ids()) else None
+    _node_probe_box["probe"] = node_probe
     deployer = Deployer(settings=settings, db=db, docker=docker, inventory=inventory, engines=engines, http=http,
                         events=events, nodes=nodes, node_probe=node_probe)
     if node_probe is None:

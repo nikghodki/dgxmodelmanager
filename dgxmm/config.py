@@ -156,6 +156,9 @@ class Images(BaseModel):
     # built locally from deploy/decider (never pulled). Bump the tag when the image's contract with the app changes
     # (2: non-root, read-only rootfs, key delivered as a file): an older image is then "missing" and gets rebuilt.
     decision: str = "dgxmm-decider:3"
+    # basalt serve image, built locally from deploy/basalt (never pulled); a local tag has no registry digest, like
+    # llamacpp_rpc. The image bakes the entrypoint `basalt serve --config /data/basalt_config.json --host 0.0.0.0`.
+    basalt: str = "basalt:local"
     # Images a single-node deployment may run instead of `vllm` / `llamacpp`: its engine config's `image` must be
     # one of these (docs/security.md, "Engine images"). Choosing an image is choosing the code that runs with the
     # GPU and the HF cache, so the list is config.yaml's (the host owner's), never the API's, and every entry is

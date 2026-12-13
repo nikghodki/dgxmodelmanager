@@ -375,11 +375,30 @@ class DockerController:
             return None, None
 
     def write_secret_file(self, cid: str, path: str, data: bytes, timeout: float = 20.0) -> None:
-        """Write `data` to `path` (mode 0400, atomically) inside the running container `cid`, through `docker exec`
-        stdin: unlike `put_archive` this reaches a tmpfs and works with a read-only root filesystem, and the content
-        never appears in the environment, a command line or `docker inspect`. Errors never contain the content."""
+        """Write `data` to `path` (mode 0400) inside the running container `cid`. The content never appears in the
+        environment, a command line or `docker inspect`; errors never contain the content.
+
+        Two mechanisms, tried in order:
+        1. `docker exec` stdin into a shell that writes a `.part` file and renames it (atomic, mode 0400 via umask).
+           This reaches a tmpfs and works with a read-only root filesystem (the decision engine's key). It is the
+           default for a local container.
+        2. `put_archive` (docker cp semantics): a normal API request, so it works over Docker-over-SSH (a remote
+           node), where the exec-socket multiplexing above fails with a transport error. It writes to an existing
+           directory (the file's parent must exist) with mode 0600. The engine's entrypoint waits for the file, so
+           the write landing whole (put_archive returns only once the archive is extracted) is enough.
+        The exec-socket path is tried first because it is atomic and reaches a tmpfs; put_archive is the fallback for
+        a remote node, whose writable target (e.g. /tmp) already exists."""
         if not path.startswith("/") or "\n" in path:
             raise ValueError("secret path must be absolute")
+        try:
+            self._write_secret_exec(cid, path, data, timeout)
+            return
+        except (OSError, docker.errors.DockerException) as e:
+            # A remote node's exec socket fails at the transport layer (Errno 107 / connection reset); fall back.
+            log.debug("exec-socket secret delivery failed (%s); falling back to put_archive", e)
+        self._write_secret_archive(cid, path, data)
+
+    def _write_secret_exec(self, cid: str, path: str, data: bytes, timeout: float) -> None:
         api = self.client.api
         cmd = ["/bin/sh", "-c", 'umask 0377 && cat > "$1.part" && mv -f "$1.part" "$1"', "dgxmm-secret", path]
         exec_id = api.exec_create(cid, cmd, stdin=True, stdout=True, stderr=True)["Id"]
@@ -403,6 +422,29 @@ class DockerController:
             time.sleep(0.05)
         if info.get("ExitCode") != 0:
             raise SecretDeliveryFailed(f"writing the secret file exited with {info.get('ExitCode')}")
+
+    def _write_secret_archive(self, cid: str, path: str, data: bytes) -> None:
+        """put_archive fallback (works over Docker-over-SSH): extract `data` as a 0600 file at `path`. The parent
+        directory must already exist in the container (the engine's writable target, e.g. /tmp)."""
+        import io
+        import tarfile
+        parent, name = posixpath.split(path)
+        if not parent or not name:
+            raise SecretDeliveryFailed(f"secret path {path!r} has no parent directory to extract into")
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            info.mode = 0o600
+            tf.addfile(info, io.BytesIO(data))
+        try:
+            ok = self.client.api.put_archive(cid, parent, buf.getvalue())
+        except docker.errors.NotFound as e:
+            raise SecretDeliveryFailed(f"secret target directory {parent!r} does not exist in the container: {e}") from None
+        except (OSError, docker.errors.DockerException) as e:
+            raise SecretDeliveryFailed(f"put_archive secret delivery failed: {e}") from None
+        if not ok:
+            raise SecretDeliveryFailed("put_archive secret delivery did not complete")
 
     def ensure_internal_network(self, name: str, install_id: str | None = None) -> None:
         """`name` exists as an *internal* network (created if missing) and this DGXMM container is attached to it.
