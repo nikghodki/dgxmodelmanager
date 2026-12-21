@@ -74,34 +74,44 @@ def window_info(v: dict) -> dict:
     return {"max_input_tokens": int(window)} if isinstance(window, int) and window > 0 else {}
 
 
-def pricing_info(v: dict) -> dict:
-    """model_info telling LiteLLM what a token of this deployment costs, so it computes a real spend instead of 0.
-    These are self-hosted models with no entry in LiteLLM's built-in cost map, so without this every request is
-    billed 0. The deployment's ``pricing`` is in OpenRouter's units (USD per million tokens); LiteLLM bills per
-    token, so each side is divided by 1e6. A side that is not set (or not a positive number) is left out, and
-    LiteLLM keeps billing 0 for it. Returns {} when no price is set."""
+_PRICE_FIELDS = (("input", "input_cost_per_token"), ("output", "output_cost_per_token"))
+
+
+def _price_values(v: dict) -> dict[str, float]:
+    """The deployment's price as {field: per-token rate}, from ``pricing`` (USD per million tokens, OpenRouter's
+    units; LiteLLM bills per token, so each side is divided by 1e6). A side that is not set (or not a positive
+    number) is left out."""
     p = v.get("pricing")
     if not isinstance(p, dict):
         return {}
     out: dict[str, float] = {}
-    for side, key in (("input", "input_cost_per_token"), ("output", "output_cost_per_token")):
+    for side, field in _PRICE_FIELDS:
         val = p.get(side)
         if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
-            out[key] = float(val) / 1_000_000
+            out[field] = float(val) / 1_000_000
     return out
+
+
+def pricing_params(v: dict) -> dict:
+    """Extra litellm_params telling LiteLLM what a token of this deployment costs, so it computes a real spend
+    instead of 0. These are self-hosted models with no entry in LiteLLM's built-in cost map, so without a price
+    every request is billed 0. The deployment's ``pricing`` is in OpenRouter's units (USD per million tokens);
+    LiteLLM bills per token, so each side is divided by 1e6.
+
+    The price rides on **litellm_params**, not model_info: LiteLLM's /model/new and /model/update strip
+    server-derived pricing fields (input/output_cost_per_token) from an incoming model_info — they are "display"
+    values the Admin UI echoes back — but mirror them from litellm_params onto model_info and register them under
+    the deployment's id in its cost map, which is what the spend log bills at. Returns {} when no price is set."""
+    return _price_values(v)
 
 
 def _params_match(fp: str | None, litellm_params: dict, params: dict | None, info: dict | None = None,
                   model_info: dict | None = None) -> bool:
-    if not params:  # an always-on entry: no params fingerprint; its model_info (context window, price) field by field
-        mi = model_info or {}
-        return (all(mi.get(k) == v for k, v in (info or {}).items())
-                and not _stale_pricing(mi, info))
+    if not params:  # an always-on entry: no params fingerprint; its model_info (context window) field by field
+        return all((model_info or {}).get(k) == v for k, v in (info or {}).items())
     if fp is not None:
         return fp == params_fingerprint(params, info)
     if any((model_info or {}).get(k) != v for k, v in (info or {}).items()):
-        return False
-    if _stale_pricing(model_info or {}, info):
         return False
     try:  # registered before params fingerprints: compare what /model/info shows
         return all(litellm_params.get(k) is not None and float(litellm_params[k]) == float(v)
@@ -110,16 +120,19 @@ def _params_match(fp: str | None, litellm_params: dict, params: dict | None, inf
         return False
 
 
-_PRICE_KEYS = ("input_cost_per_token", "output_cost_per_token")
-
-
-def _stale_pricing(model_info: dict, info: dict | None) -> bool:
-    """True when the registered entry carries a price the desired model_info no longer has (the price was cleared or
-    lowered to one side): a field-by-field comparison of ``info`` against ``model_info`` cannot see a key that is
-    present in the registered entry but absent from ``info`` (``info`` simply has no key to compare), so an entry
-    registered with a price would be kept when the price is removed. LiteLLM keeps billing at the old price."""
-    want = info or {}
-    return any(k in model_info and model_info[k] is not None and k not in want for k in _PRICE_KEYS)
+def _stale_pricing(params: dict | None, want_params: dict | None) -> bool:
+    """True when the registered entry's price (litellm_params) differs from what is wanted: a side present in the
+    registered params but absent from the wanted params (the price was cleared or lowered to one side), or a side
+    whose rate changed. The price rides on litellm_params (LiteLLM strips pricing fields from an incoming
+    model_info), and an always-on entry has no params fingerprint to compare, so without this an entry registered
+    with a price would be kept when the price is removed or changed, and LiteLLM would keep billing at the old
+    rate."""
+    have, want = params or {}, want_params or {}
+    for _, field in _PRICE_FIELDS:
+        h, w = have.get(field), want.get(field)
+        if (h is None) != (w is None) or (h is not None and w is not None and float(h) != float(w)):
+            return True
+    return False
 
 
 def key_fingerprint(api_key: str) -> str:
@@ -659,15 +672,19 @@ class LiteLLMSync:
                 if key is None:
                     continue
                 api_base = f"{settings.dgxmm_internal_url}/ondemand/{v['id']}/v1"
-                want[(str(v["id"]), name)] = (api_base, v["served_name"], key, ondemand_params(settings),
-                                                {**ondemand_info(), **window_info(v), **pricing_info(v)})
+                want[(str(v["id"]), name)] = (api_base, v["served_name"], key,
+                                                {**ondemand_params(settings), **pricing_params(v)},
+                                                {**ondemand_info(), **window_info(v)})
             else:
                 api_base = self.deployer.base_url_for(v) + "/v1"
                 # the engine's own key (none for a deployment from before engine keys); a key that appears or
                 # changes is a new fingerprint, so _sync replaces the entry
                 engine_key = self.deployer.api_key_for(v) or "none"
-                info = {**window_info(v), **pricing_info(v)}
-                want[(str(v["id"]), name)] = (api_base, v["served_name"], engine_key, None, info or None)
+                # the price rides on litellm_params (LiteLLM strips pricing fields from an incoming model_info);
+                # it is part of the params, so a changed or cleared price re-registers the entry
+                price = pricing_params(v)
+                params = price or None
+                want[(str(v["id"]), name)] = (api_base, v["served_name"], engine_key, params, window_info(v) or None)
         self.conflicts = conflicts
         self.ondemand = ondemand
         if conflicts:
@@ -736,7 +753,8 @@ class LiteLLMSync:
                 if target:
                     fp = key_fingerprint(target[2]) if target[2] != "none" else None
                     keep = next((e for e in entries if e[1] == target[0] and e[2] == f"openai/{target[1]}"
-                                 and (fp is None or e[3] == fp) and _params_match(e[4], e[5], target[3], target[4], e[6])), None)
+                                 and (fp is None or e[3] == fp) and _params_match(e[4], e[5], target[3], target[4], e[6])
+                                 and not _stale_pricing(e[5], target[3])), None)
                 for model_id, *_ in entries:
                     if keep is None or model_id != keep[0]:
                         stale.append(model_id)
