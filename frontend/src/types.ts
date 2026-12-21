@@ -119,6 +119,9 @@ export interface Deployment {
   sleep_label?: string | null;
   /** Clusters: each rank's node, role and status (no container ids or ports); [] for a single-node deployment. */
   rank_summary?: RankSummary[];
+  /** What a token costs (USD per million input/output tokens, OpenRouter's units), for LiteLLM's spend tracking;
+   *  null = not set (LiteLLM bills 0). Set on the deployment's LiteLLM tab. */
+  pricing?: { input?: number; output?: number } | null;
 }
 export interface Placement { kind: "single" | "cluster"; nodes: string[] }
 export interface RankSummary { rank: number; node: string; node_label: string; role: "head" | "worker"; status: string }
@@ -169,6 +172,8 @@ export interface LiteLLMSyncResult { ok: boolean; status: string; registered: nu
 export interface LiteLLMModel {
   id: string; model_name: string; model: string; api_base: string | null; managed_by_dgxmm: boolean;
   deployment: { id: number; name: string; state: string } | null; db_model: boolean;
+  /** What a token costs (USD per million input/output tokens, OpenRouter's units); null = not set. */
+  pricing: { input?: number; output?: number } | null;
 }
 /** A LiteLLM virtual key as listed: never the full key. `token` is the 64-hex hash used as the key id. */
 export interface LiteLLMKey {

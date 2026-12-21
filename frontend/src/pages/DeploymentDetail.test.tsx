@@ -158,6 +158,32 @@ describe("DeploymentDetail", () => {
     expect(await screen.findByText(/Updated 1 key to team-chat/)).toBeInTheDocument();
   });
 
+  it("lets admins set the price per token and shows the current rate", async () => {
+    const patches: any[] = [];
+    renderDetail([], { extra: (url, opts) => (url === "/deployments/1/pricing" && opts?.method === "PATCH"
+      ? (patches.push(opts.body), Promise.resolve({ ...dep, pricing: opts.body })) : undefined) });
+    await userEvent.click(await screen.findByRole("tab", { name: /LiteLLM/ }));
+    const inField = await screen.findByLabelText("Input $/1M tokens");
+    const outField = screen.getByLabelText("Output $/1M tokens");
+    const save = screen.getByRole("button", { name: "Save price" });
+    expect(save).toBeDisabled();
+    await userEvent.clear(inField);
+    await userEvent.type(inField, "0.6");
+    await userEvent.clear(outField);
+    await userEvent.type(outField, "2.4");
+    await userEvent.click(save);
+    await waitFor(() => expect(patches).toEqual([{ input: 0.6, output: 2.4 }]));
+  });
+
+  it("rejects a negative price", async () => {
+    renderDetail();
+    await userEvent.click(await screen.findByRole("tab", { name: /LiteLLM/ }));
+    const inField = await screen.findByLabelText("Input $/1M tokens");
+    await userEvent.type(inField, "-1");
+    expect(screen.getByText(/number of 0 or more/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save price" })).toBeDisabled();
+  });
+
   it("reports keys left on the old name when the rewrite is declined", async () => {
     const patches: any[] = [];
     renderDetail([], { extra: patchHandler(patches, { affected_keys: [{ token: key.token, key_alias: "team-a", models: ["chat"] }], keys_rewritten: false, keys_error: null }) });

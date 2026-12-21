@@ -121,6 +121,13 @@ class Deployment(Base):
     # Cluster ranks: [{"node", "rank", "container_id", "port"}] (empty for single deployments).
     # Nullable for add_missing_columns; migration 43 sets [] on older rows, and a NULL reads as [].
     ranks: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # What a token of this deployment costs, for LiteLLM's spend tracking: {"input": <USD per million input tokens>,
+    # "output": <USD per million output tokens>} (OpenRouter's units). Registered into LiteLLM as
+    # input_cost_per_token / output_cost_per_token (per token = per million / 1e6), so LiteLLM computes a real spend
+    # instead of 0 for these self-hosted models (which have no entry in LiteLLM's built-in cost map). Nullable for
+    # add_missing_columns; a NULL (or a missing key) means "no price set" and LiteLLM keeps billing 0. Set from the
+    # deployment's LiteLLM tab; never part of the engine config (which is extra="forbid").
+    pricing: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

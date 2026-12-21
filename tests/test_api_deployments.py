@@ -79,3 +79,45 @@ def test_unknown_api_route_is_json_404(api_stack):
     admin(api_stack)
     r = api_stack.get("/dgxmm/api/nope")
     assert r.status_code == 404 and r.json()["detail"]["code"] == "not_found"
+
+
+def test_set_pricing_api(api_stack):
+    from tests.test_api_switch import wait
+    h = admin(api_stack)
+    api_stack.stack.http.all_healthy = True
+    r = api_stack.post("/dgxmm/api/deployments", headers=h,
+                       json={"name": "priced", "engine": "vllm", "model_ref": "Qwen/Qwen3-Tiny", "config": SMALL})
+    assert r.status_code == 201, r.text
+    dep_id = r.json()["id"]
+    assert wait(api_stack, dep_id, "ready")
+    # the view carries pricing (None until set)
+    assert api_stack.get(f"/dgxmm/api/deployments/{dep_id}").json()["pricing"] is None
+    # set both sides
+    r = api_stack.patch(f"/dgxmm/api/deployments/{dep_id}/pricing", headers=h,
+                        json={"input": 0.6, "output": 2.4})
+    assert r.status_code == 200, r.text
+    assert r.json()["pricing"] == {"input": 0.6, "output": 2.4}
+    assert api_stack.get(f"/dgxmm/api/deployments/{dep_id}").json()["pricing"] == {"input": 0.6, "output": 2.4}
+    # one side
+    r = api_stack.patch(f"/dgxmm/api/deployments/{dep_id}/pricing", headers=h, json={"output": 1.0})
+    assert r.json()["pricing"] == {"output": 1.0}
+    # clear entirely
+    r = api_stack.patch(f"/dgxmm/api/deployments/{dep_id}/pricing", headers=h, json={"input": None, "output": None})
+    assert r.json()["pricing"] is None
+    # invalid: negative, unknown key, bad type
+    assert api_stack.patch(f"/dgxmm/api/deployments/{dep_id}/pricing", headers=h,
+                           json={"input": -1}).status_code == 422
+    assert api_stack.patch(f"/dgxmm/api/deployments/{dep_id}/pricing", headers=h,
+                           json={"nope": 1}).status_code == 422
+    assert api_stack.patch(f"/dgxmm/api/deployments/{dep_id}/pricing", headers=h,
+                           json={"input": "abc"}).status_code == 422
+    # viewer cannot set pricing
+    vr = api_stack.post("/dgxmm/api/auth/login", json={"username": "vic", "password": "viewer-password-1"})
+    vh = {"X-CSRF-Token": vr.json()["csrf_token"]}
+    assert api_stack.patch(f"/dgxmm/api/deployments/{dep_id}/pricing", headers=vh,
+                           json={"input": 1.0}).status_code == 403
+    # audited
+    from dgxmm.db import AuditLog
+    with api_stack.ctx.db.session() as s:
+        acts = [a.action for a in s.query(AuditLog).order_by(AuditLog.id)]
+    assert "deployment_pricing" in acts
