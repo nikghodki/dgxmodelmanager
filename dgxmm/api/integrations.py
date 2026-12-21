@@ -227,6 +227,8 @@ async def list_models(p: Principal = Depends(current_principal), ctx: AppContext
                     "api_base": params.get("api_base") if is_admin else None,
                     "managed_by_dgxmm": bool(dgx),
                     "deployment": {"id": dep["id"], "name": dep["name"], "state": dep["state"]} if dep else None,
+                    # what a token costs (USD per million input/output tokens), for the price column; None = not set
+                    "pricing": dep.get("pricing") if dep else None,
                     "db_model": info.get("db_model")})
     return out
 

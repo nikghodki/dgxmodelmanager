@@ -74,19 +74,52 @@ def window_info(v: dict) -> dict:
     return {"max_input_tokens": int(window)} if isinstance(window, int) and window > 0 else {}
 
 
+def pricing_info(v: dict) -> dict:
+    """model_info telling LiteLLM what a token of this deployment costs, so it computes a real spend instead of 0.
+    These are self-hosted models with no entry in LiteLLM's built-in cost map, so without this every request is
+    billed 0. The deployment's ``pricing`` is in OpenRouter's units (USD per million tokens); LiteLLM bills per
+    token, so each side is divided by 1e6. A side that is not set (or not a positive number) is left out, and
+    LiteLLM keeps billing 0 for it. Returns {} when no price is set."""
+    p = v.get("pricing")
+    if not isinstance(p, dict):
+        return {}
+    out: dict[str, float] = {}
+    for side, key in (("input", "input_cost_per_token"), ("output", "output_cost_per_token")):
+        val = p.get(side)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+            out[key] = float(val) / 1_000_000
+    return out
+
+
 def _params_match(fp: str | None, litellm_params: dict, params: dict | None, info: dict | None = None,
                   model_info: dict | None = None) -> bool:
-    if not params:  # an always-on entry: no params fingerprint; its model_info (context window) field by field
-        return all((model_info or {}).get(k) == v for k, v in (info or {}).items())
+    if not params:  # an always-on entry: no params fingerprint; its model_info (context window, price) field by field
+        mi = model_info or {}
+        return (all(mi.get(k) == v for k, v in (info or {}).items())
+                and not _stale_pricing(mi, info))
     if fp is not None:
         return fp == params_fingerprint(params, info)
     if any((model_info or {}).get(k) != v for k, v in (info or {}).items()):
+        return False
+    if _stale_pricing(model_info or {}, info):
         return False
     try:  # registered before params fingerprints: compare what /model/info shows
         return all(litellm_params.get(k) is not None and float(litellm_params[k]) == float(v)
                    for k, v in params.items())
     except (TypeError, ValueError):
         return False
+
+
+_PRICE_KEYS = ("input_cost_per_token", "output_cost_per_token")
+
+
+def _stale_pricing(model_info: dict, info: dict | None) -> bool:
+    """True when the registered entry carries a price the desired model_info no longer has (the price was cleared or
+    lowered to one side): a field-by-field comparison of ``info`` against ``model_info`` cannot see a key that is
+    present in the registered entry but absent from ``info`` (``info`` simply has no key to compare), so an entry
+    registered with a price would be kept when the price is removed. LiteLLM keeps billing at the old price."""
+    want = info or {}
+    return any(k in model_info and model_info[k] is not None and k not in want for k in _PRICE_KEYS)
 
 
 def key_fingerprint(api_key: str) -> str:
@@ -627,13 +660,14 @@ class LiteLLMSync:
                     continue
                 api_base = f"{settings.dgxmm_internal_url}/ondemand/{v['id']}/v1"
                 want[(str(v["id"]), name)] = (api_base, v["served_name"], key, ondemand_params(settings),
-                                                {**ondemand_info(), **window_info(v)})
+                                                {**ondemand_info(), **window_info(v), **pricing_info(v)})
             else:
                 api_base = self.deployer.base_url_for(v) + "/v1"
                 # the engine's own key (none for a deployment from before engine keys); a key that appears or
                 # changes is a new fingerprint, so _sync replaces the entry
                 engine_key = self.deployer.api_key_for(v) or "none"
-                want[(str(v["id"]), name)] = (api_base, v["served_name"], engine_key, None, window_info(v) or None)
+                info = {**window_info(v), **pricing_info(v)}
+                want[(str(v["id"]), name)] = (api_base, v["served_name"], engine_key, None, info or None)
         self.conflicts = conflicts
         self.ondemand = ondemand
         if conflicts:

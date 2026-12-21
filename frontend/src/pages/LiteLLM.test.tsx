@@ -23,8 +23,8 @@ const key = {
   rpm_limit: 10, tpm_limit: null, expires: null, created_at: "2026-10-01T00:00:00Z", blocked: false, metadata: {}, created_by_dgxmm: true,
 };
 const models = [
-  { id: "m1", model_name: "chat", model: "openai/qwen3", api_base: "http://dgxmm-a:8101/v1", managed_by_dgxmm: true, deployment: { id: 1, name: "qwen", state: "ready" }, db_model: true },
-  { id: "m2", model_name: "hand-written", model: "openai/x", api_base: "http://x", managed_by_dgxmm: false, deployment: null, db_model: true },
+  { id: "m1", model_name: "chat", model: "openai/qwen3", api_base: "http://dgxmm-a:8101/v1", managed_by_dgxmm: true, deployment: { id: 1, name: "qwen", state: "ready" }, db_model: true, pricing: { input: 0.6, output: 2.4 } },
+  { id: "m2", model_name: "hand-written", model: "openai/x", api_base: "http://x", managed_by_dgxmm: false, deployment: null, db_model: true, pricing: null },
 ];
 const deployments = [{ id: 1, name: "qwen", model_name: "chat", alias: "chat", served_name: "qwen" }];
 
@@ -76,6 +76,9 @@ describe("LiteLLM page", () => {
     expect(await screen.findByText("team-a")).toBeInTheDocument();
     expect(screen.getByText("sk-...HWqw")).toBeInTheDocument();
     expect(screen.getByText("$1.50 / $5.00 per 30d")).toBeInTheDocument();
+    // the price column: the priced model shows its rate, the unpriced one a dash
+    expect(screen.getByText("$0.60 in / $2.40 out")).toBeInTheDocument();
+    expect(screen.getAllByText("—").length).toBeGreaterThan(0);
   });
 
   it("previews the public endpoint live and falls back to the internal URL", async () => {

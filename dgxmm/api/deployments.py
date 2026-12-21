@@ -2,7 +2,7 @@ import asyncio
 
 from fastapi.responses import JSONResponse
 from fastapi import APIRouter, Depends, Query, Response
-from pydantic import BaseModel, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from dgxmm.api.errors import api_error
 from dgxmm.api.integrations import key_allows, key_out
@@ -191,6 +191,33 @@ async def set_mode(dep_id: int, body: ModeIn, p: Principal = Depends(require_adm
     audit(ctx.db, p.user.id, "ondemand_mode", view["name"],
           {"from": {"mode": before["mode"], "idle_timeout_s": before["idle_timeout_s"]},
            "to": {"mode": view["mode"], "idle_timeout_s": view["idle_timeout_s"]}})
+    return view
+
+
+class PricingIn(BaseModel):
+    # USD per million tokens (OpenRouter's units); null on a side (or the whole body) clears that price.
+    model_config = ConfigDict(extra="forbid")
+    input: float | None = Field(None, ge=0)
+    output: float | None = Field(None, ge=0)
+
+
+@router.patch("/{dep_id}/pricing")
+async def set_pricing(dep_id: int, body: PricingIn, p: Principal = Depends(require_admin),
+                      ctx: AppContext = Depends(get_ctx)):
+    """What a token of this deployment costs, for LiteLLM's spend tracking (these self-hosted models are not in
+    LiteLLM's built-in cost map, so without a price every request is billed 0). Both fields optional: a side left
+    null is cleared; send ``{"input": null, "output": null}`` to clear the price entirely. The next LiteLLM sync
+    re-registers the entry with the new price."""
+    pricing = {"input": body.input, "output": body.output}
+    clean = {k: v for k, v in pricing.items() if v is not None}
+    try:
+        before = ctx.deployer.view(dep_id)
+        view = ctx.deployer.set_pricing(dep_id, clean or None)
+    except DeployError as e:
+        raise deploy_error(e)
+    audit(ctx.db, p.user.id, "deployment_pricing", view["name"], {"from": before["pricing"], "to": view["pricing"]})
+    if ctx.litellm is not None:
+        ctx.litellm.trigger()  # re-register the entry so LiteLLM bills at the new price
     return view
 
 

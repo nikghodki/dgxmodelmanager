@@ -176,6 +176,39 @@ def config_hash(cfg: dict) -> str:
     return hashlib.sha256(json.dumps(cfg, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
+def _clean_pricing(pricing: dict | None) -> dict | None:
+    """Validate and normalise a deployment's pricing (``{"input", "output"}``, USD per million tokens). Returns the
+    stored dict (only the sides that are set, as floats), None when nothing is set, or raises DeployError on a bad
+    value. Accepts numbers or numeric strings; rejects negatives, non-numbers and unknown keys."""
+    if pricing is None:
+        return None
+    if not isinstance(pricing, dict):
+        raise DeployError("invalid_pricing", "pricing must be an object with optional \"input\" and \"output\"", 422)
+    unknown = set(pricing) - {"input", "output"}
+    if unknown:
+        raise DeployError("invalid_pricing", f"unknown pricing key(s): {', '.join(sorted(unknown))}", 422)
+    out: dict[str, float] = {}
+    for side in ("input", "output"):
+        if side not in pricing or pricing[side] is None:
+            continue
+        v = pricing[side]
+        if isinstance(v, str):
+            try:
+                v = v.strip()
+                v = float(v) if v else None
+            except ValueError:
+                v = None
+        if not isinstance(v, (int, float)) or isinstance(v, bool):
+            raise DeployError("invalid_pricing", f"pricing.{side} must be a number (USD per million tokens)", 422)
+        v = float(v)
+        if v != v or v in (float("inf"), float("-inf")):  # NaN / inf
+            raise DeployError("invalid_pricing", f"pricing.{side} must be a finite number", 422)
+        if v < 0:
+            raise DeployError("invalid_pricing", f"pricing.{side} must not be negative", 422)
+        out[side] = v
+    return out or None
+
+
 StateHook = Callable[[int, str, str], Awaitable[None]]
 STARTUP_STATES = ("starting", "loading")  # states that hold a start-up slot (deployer/gate.py)
 PENDING_MODE_APPLIES = frozenset({"ready", "failed", "stopped"})  # a pending mode switch takes effect here
@@ -1574,6 +1607,8 @@ class Deployer:
             "startup_queue": self.gate.info(d.id),  # why it waits for a start-up slot (state queued / waking)
             "model_name": d.alias or served,  # what clients pass as "model" to the single LiteLLM endpoint
             "context_window": window,  # tokens one request may use; registered as LiteLLM's max_input_tokens
+            # what a token costs (USD per million input/output tokens), for LiteLLM's spend tracking; None = not set
+            "pricing": d.pricing if isinstance(d.pricing, dict) else None,
             "litellm_error": self.litellm_error(d.id, d.state) if self.litellm_error is not None else None,
             **self._endpoints(d),
             # the engine needs its key (never in a view): its direct URLs answer 401 without it (call it via LiteLLM)
@@ -1989,6 +2024,22 @@ class Deployer:
             s.add(DeploymentEvent(deployment_id=dep_id, from_state=dep.state, to_state=dep.state, message=message,
                                   actor=actor[:64] if actor else None))
         self.events.publish("deployment", self.view(dep_id))
+
+    def set_pricing(self, dep_id: int, pricing: dict | None) -> dict:
+        """Set (or, with None, clear) what a token of this deployment costs, for LiteLLM's spend tracking.
+        ``pricing`` is ``{"input": <USD per million input tokens>, "output": <USD per million output tokens>}``
+        (OpenRouter's units); a non-negative number per side, either side optional. Stored on the deployment and
+        published; the LiteLLM sync re-registers the entry (its model_info carries the prices) on its next pass.
+        System deployments are never priced (they are not LiteLLM models)."""
+        dep = self._require(dep_id)
+        if dep.system:
+            raise DeployError("system_deployment", f"{dep.name} is a system deployment and is never a LiteLLM model", 409)
+        clean = _clean_pricing(pricing)
+        with self.db.session() as s:
+            s.get(Deployment, dep_id).pricing = clean
+        view = self.view(dep_id)
+        self.events.publish("deployment", view)
+        return view
 
     def _set_alias(self, dep_id: int, alias: str | None) -> None:
         with self.db.session() as s:

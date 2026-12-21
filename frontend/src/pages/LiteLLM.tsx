@@ -219,6 +219,12 @@ function ModelsCard({ s, status }: { s: LiteLLMSettings; status: LiteLLMStatus |
       return <Badge variant="secondary">external</Badge>;
     } },
     { accessorKey: "model", header: "Backend model", meta: { mono: true, hideOnMobile: true } },
+    { id: "price", header: "Price /1M tokens", cell: ({ row }) => {
+      const pr = row.original.pricing;
+      if (!pr || (pr.input == null && pr.output == null)) return <span className="text-muted-foreground">—</span>;
+      const fmt = (n?: number) => (n == null ? "—" : `$${n.toFixed(n < 0.01 ? 4 : 2)}`);
+      return <span className="font-mono text-xs">{`${fmt(pr.input)} in / ${fmt(pr.output)} out`}</span>;
+    } },
     { accessorKey: "api_base", header: "API base", meta: { mono: true, hideOnMobile: true }, cell: ({ getValue }) => getValue() ?? "—" },
   ], []);
   return (

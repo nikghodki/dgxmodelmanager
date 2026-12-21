@@ -174,9 +174,68 @@ type LiteLLMTabProps = {
   d: Deployment; info?: DeploymentLiteLLM; loading: boolean; error: unknown; admin: boolean; suggested?: string | null; onRenamed?: () => void;
 };
 
-/** The deployment's LiteLLM tab. Admins can rename the model, re-sync and manage keys; viewers only read. */
+/** The deployment's LiteLLM tab. Admins can rename the model, set its price and re-sync; viewers only read. */
 export function LiteLLMTab(props: LiteLLMTabProps) {
   return props.d.system ? <SystemLiteLLMCard /> : <LiteLLMPanel {...props} />;
+}
+
+const priceText = (p?: { input?: number; output?: number } | null) => {
+  if (!p || (p.input == null && p.output == null)) return null;
+  const fmt = (n?: number) => (n == null ? "—" : `$${n.toFixed(n < 0.01 ? 4 : 2)}`);
+  return `${fmt(p.input)} in / ${fmt(p.output)} out per 1M tokens`;
+};
+
+/** What a token of this deployment costs, for LiteLLM's spend tracking. These self-hosted models are not in
+ *  LiteLLM's built-in cost map, so without a price every request is billed $0. Rates are USD per million tokens
+ *  (OpenRouter's units); LiteLLM converts to per-token. Admins edit; viewers read. */
+function PricingForm({ d }: { d: Deployment }) {
+  const [input, setInput] = useState(d.pricing?.input != null ? String(d.pricing.input) : "");
+  const [output, setOutput] = useState(d.pricing?.output != null ? String(d.pricing.output) : "");
+  useEffect(() => {
+    setInput(d.pricing?.input != null ? String(d.pricing.input) : "");
+    setOutput(d.pricing?.output != null ? String(d.pricing.output) : "");
+  }, [d.id, d.pricing?.input, d.pricing?.output]);
+  const num = (s: string): number | null => { const t = s.trim(); if (!t) return null; const n = Number(t); return Number.isFinite(n) && n >= 0 ? n : NaN; };
+  const inV = num(input), outV = num(output);
+  const problem = [inV, outV].some((v) => typeof v === "number" && Number.isNaN(v))
+    ? "Enter a number of 0 or more, or leave a field empty to clear that price." : null;
+  const save = useActionMutation((body: { input: number | null; output: number | null }) =>
+    api<Deployment>(`/deployments/${d.id}/pricing`, { method: "PATCH", body }), {
+    success: () => "Price saved — LiteLLM bills this deployment at the new rate on its next sync",
+    invalidate: [["deployment", d.id], ["deployments"], ["deployment-litellm", d.id], ["litellm-models"]],
+  });
+  const current = priceText(d.pricing);
+  const changed = (inV === null ? "" : String(inV)) !== (d.pricing?.input != null ? String(d.pricing.input) : "")
+    || (outV === null ? "" : String(outV)) !== (d.pricing?.output != null ? String(d.pricing.output) : "");
+  const submit = () => save.mutate({ input: inV === null ? null : inV, output: outV === null ? null : outV });
+  return (
+    <form className="space-y-1.5" noValidate onSubmit={(e) => { e.preventDefault(); if (!problem && changed) submit(); }}>
+      <div className="grid grid-cols-2 gap-3">
+        <div className="space-y-1">
+          <Label htmlFor="dep-price-in" className="text-xs">Input $/1M tokens</Label>
+          <Input id="dep-price-in" inputMode="decimal" autoComplete="off" className="font-mono" value={input}
+            placeholder="e.g. 0.6" aria-invalid={!!problem || !!save.error}
+            onChange={(e) => { setInput(e.target.value); if (save.error) save.reset(); }} />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="dep-price-out" className="text-xs">Output $/1M tokens</Label>
+          <Input id="dep-price-out" inputMode="decimal" autoComplete="off" className="font-mono" value={output}
+            placeholder="e.g. 2.4" aria-invalid={!!problem || !!save.error}
+            onChange={(e) => { setOutput(e.target.value); if (save.error) save.reset(); }} />
+        </div>
+      </div>
+      <div className="flex items-center gap-2">
+        <Button type="submit" size="sm" className="h-9" aria-label="Save price" disabled={!!problem || !changed || save.isPending}>
+          {save.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Save
+        </Button>
+        {current && !changed && <span className="text-xs text-muted-foreground">Now: {current}</span>}
+      </div>
+      <p role={problem || save.error ? "alert" : undefined}
+         className={`text-xs ${problem || save.error ? "text-status-critical" : "text-muted-foreground"}`}>
+        {problem ?? save.error?.message ?? "USD per million tokens (OpenRouter's units). Leave a field empty to clear that price. LiteLLM bills these self-hosted models $0 until a price is set."}
+      </p>
+    </form>
+  );
 }
 
 function LiteLLMPanel({ d, info, loading, error, admin, suggested, onRenamed }: LiteLLMTabProps) {
@@ -213,6 +272,13 @@ function LiteLLMPanel({ d, info, loading, error, admin, suggested, onRenamed }: 
           {!!error && <ErrorState error={error} />}
           {info && !info.enabled && <Warn>The integration is disabled.{admin && <> Turn it on in <Link className="underline" to="/litellm">LiteLLM settings</Link>.</>}</Warn>}
           {info?.error && info.error.code !== "litellm_disabled" && <Warn>{litellmProblem(info.error).title}: {litellmProblem(info.error).description}</Warn>}
+        </CardContent>
+      </Card>
+      <Card className="min-w-0 shadow-card">
+        <CardHeader className="pb-2"><CardTitle className="text-sm">Price per token</CardTitle>
+          <CardDescription className="text-xs">What a token costs, so LiteLLM tracks spend for this model.</CardDescription></CardHeader>
+        <CardContent>
+          {admin ? <PricingForm d={d} /> : <KV label="Price" value={priceText(d.pricing) ?? "Not set (LiteLLM bills $0)"} />}
         </CardContent>
       </Card>
       {admin && info && (
