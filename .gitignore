@@ -235,3 +235,4 @@ frontend/src/**/*.js
 frontend/src/**/*.jsx
 frontend/vite.config.js
 *.tsbuildinfo
+.venv-test/
