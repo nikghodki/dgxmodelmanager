@@ -29,12 +29,14 @@ def test_patch_alias_validation_and_uniqueness(lite):
     for bad in ("has space", "x" * 65, "semi;colon", "ünï"):
         r = lite.patch(f"{DEP}/{a['id']}", headers=lite.h, json={"alias": bad})
         assert r.status_code == 422 and r.json()["detail"]["code"] == "invalid_alias", bad
-    d = taken(lite.patch(f"{DEP}/{b['id']}", headers=lite.h, json={"alias": "chat"}), "a")
-    assert d["holder"] == {"id": a["id"], "name": "a", "state": d["holder"]["state"]}
-    # cannot take the model name another active deployment is registered under (its served name)
-    taken(lite.patch(f"{DEP}/{a['id']}", headers=lite.h, json={"alias": "qwen3-tiny"}), "b")
-    # clearing the alias would make a's model name qwen3-tiny, which b holds
-    taken(lite.patch(f"{DEP}/{a['id']}", headers=lite.h, json={"alias": None}), "b")
+    # Same model_ref: alias sharing is a replica, not a conflict.
+    assert lite.patch(f"{DEP}/{b['id']}", headers=lite.h, json={"alias": "chat"}).status_code == 200
+    assert lite.patch(f"{DEP}/{b['id']}", headers=lite.h, json={"alias": None}).status_code == 200
+    # A deployment of a *different* model cannot take a name held by another model.
+    c = deploy(lite, lite.h, "c", model_ref="OtherOrg/Other-Model")
+    assert wait(lite, c["id"], "ready")
+    taken(lite.patch(f"{DEP}/{c['id']}", headers=lite.h, json={"alias": "chat"}), "a")
+    taken(lite.patch(f"{DEP}/{c['id']}", headers=lite.h, json={"alias": "qwen3-tiny"}), "b")
     r = lite.patch(f"{DEP}/{a['id']}", headers=lite.h, json={"alias": "org/Chat-v2.1:latest"})
     assert r.status_code == 200, r.text
     assert r.json()["alias"] == "org/Chat-v2.1:latest" and r.json()["model_name"] == "org/Chat-v2.1:latest"
@@ -46,30 +48,38 @@ def test_patch_alias_validation_and_uniqueness(lite):
     assert r.status_code == 200 and r.json()["alias"] is None
     assert lite.patch(f"{DEP}/{a['id']}", headers=lite.h, json={}).status_code == 422
     assert lite.patch(f"{DEP}/999", headers=lite.h, json={"alias": "z"}).status_code == 404
-    rows = [(a_, t, d) for a_, t, d in audit_rows(lite) if a_ == "deployment_alias"]
-    assert rows[0][:2] == ("deployment_alias", "a")
+    rows = [(a_, t, d) for a_, t, d in audit_rows(lite) if a_ == "deployment_alias" and t == "a"]
     assert rows[0][2]["from"] == "chat" and rows[0][2]["to"] == "org/Chat-v2.1:latest"
 
 
 def test_deploy_rejects_taken_model_names(lite):
     a = deploy(lite, lite.h, "a", alias="chat")
     body = {"engine": "vllm", "model_ref": "Qwen/Qwen3-Tiny", "config": SMALL}
-    taken(lite.post(DEP, headers=lite.h, json={**body, "name": "b", "alias": "chat"}), "a")
-    deploy(lite, lite.h, "c")  # served name qwen3-tiny is free (a is registered as "chat")
-    taken(lite.post(DEP, headers=lite.h, json={**body, "name": "d"}), "c")  # same served name, no alias
+    # A different underlying model cannot take the alias.
+    taken(lite.post(DEP, headers=lite.h, json={**body, "name": "b", "alias": "chat",
+                                               "model_ref": "OtherOrg/Other-Model"}), "a")
+    # A second deployment of the same model_ref under the same alias is a replica: allowed.
+    assert lite.post(DEP, headers=lite.h, json={**body, "name": "b", "alias": "chat"}).status_code == 201
+    deploy(lite, lite.h, "c")  # served name qwen3-tiny is free (a and b are registered as "chat")
+    taken(lite.post(DEP, headers=lite.h, json={**body, "name": "d", "model_ref": "OtherOrg/Other-Model",
+                                               "config": {**SMALL, "served_model_name": "qwen3-tiny"}}), "c")
     # a served name may not equal another deployment's alias either, even a stopped one
     lite.post(f"{DEP}/{a['id']}/stop", headers=lite.h)
-    taken(lite.post(DEP, headers=lite.h, json={**body, "name": "e", "config": {**SMALL, "served_model_name": "chat"}}), "a")
+    taken(lite.post(DEP, headers=lite.h, json={**body, "name": "e", "model_ref": "OtherOrg/Other-Model",
+                                               "config": {**SMALL, "served_model_name": "chat"}}), "a")
 
 
 def test_start_rejects_taken_model_name(lite):
     a = deploy(lite, lite.h, "a")
     assert wait(lite, a["id"], "ready")
     lite.post(f"{DEP}/{a['id']}/stop", headers=lite.h)
-    b = deploy(lite, lite.h, "b")  # takes qwen3-tiny while a is stopped
+    b = deploy(lite, lite.h, "b", model_ref="OtherOrg/Other-Model", alias="qwen3-tiny")  # takes the name while a is stopped
     assert wait(lite, b["id"], "ready")
     taken(lite.post(f"{DEP}/{a['id']}/start", headers=lite.h), "b")
+    # An explicit alias is reserved while the deployment row exists, even stopped: only removal frees it.
     lite.post(f"{DEP}/{b['id']}/stop", headers=lite.h)
+    taken(lite.post(f"{DEP}/{a['id']}/start", headers=lite.h), "b")
+    lite.delete(f"{DEP}/{b['id']}", headers=lite.h)
     assert lite.post(f"{DEP}/{a['id']}/start", headers=lite.h).status_code == 200
 
 
@@ -78,7 +88,7 @@ def test_wake_rejects_taken_model_name(lite):
     a = deploy(lite, lite.h, "a", config={**SMALL, "enable_sleep_mode": True})
     assert wait(lite, a["id"], "ready")
     assert lite.post(f"{DEP}/{a['id']}/sleep", headers=lite.h).json()["state"] == "sleeping"
-    b = deploy(lite, lite.h, "b")
+    b = deploy(lite, lite.h, "b", model_ref="OtherOrg/Other-Model", alias="qwen3-tiny")
     assert wait(lite, b["id"], "ready")
     taken(lite.post(f"{DEP}/{a['id']}/wake", headers=lite.h), "b")
 
@@ -90,14 +100,13 @@ def test_removed_deployment_frees_its_alias(lite):
     assert deploy(lite, lite.h, "b", alias="chat")["model_name"] == "chat"
 
 
-async def test_concurrent_deploys_cannot_share_a_name(stack):
+async def test_concurrent_deploys_same_ref_are_replicas(stack):
     import asyncio
-    from dgxmm.deployer.service import DeployError, DeployRequest
+    from dgxmm.deployer.service import DeployRequest
     stack.http.all_healthy = True
     reqs = [DeployRequest(mode="always_on", name=n, engine="vllm", model_ref="Qwen/Qwen3-Tiny", config=SMALL, alias="chat") for n in "xy"]
-    out = await asyncio.gather(*(stack.deployer.deploy(r, 1) for r in reqs), return_exceptions=True)
-    errors = [o for o in out if isinstance(o, DeployError)]
-    assert len(errors) == 1 and errors[0].code == "model_name_taken"
+    out = await asyncio.gather(*(stack.deployer.deploy(r, 1) for r in reqs))
+    assert len({o["id"] for o in out}) == 2  # both created, same model name, different deployment ids
 
 
 def test_patch_alias_admin_only(lite):
@@ -238,21 +247,21 @@ def test_deployment_litellm_info_degrades(lite):
     assert lite.get(f"{DEP}/999/litellm").status_code == 404
 
 
-def test_name_conflict_backstop(lite):
-    """If two ready deployments end up with one model name anyway, only one is registered; the other is
-    marked litellm_status=error with a message."""
+def test_same_name_replicas_both_register(lite):
+    """Two deployments of the same model under one model name are replicas: the sync loop registers
+    one LiteLLM entry per deployment id, both synced, no conflict error."""
     from dgxmm.db import Deployment
     a = deploy(lite, lite.h, "a", alias="chat")
     b = deploy(lite, lite.h, "b", alias="chat-b")
     assert wait(lite, a["id"], "ready") and wait(lite, b["id"], "ready")
     with lite.ctx.db.session() as s:
-        s.get(Deployment, b["id"]).alias = "chat"  # bypass validation
+        s.get(Deployment, b["id"]).alias = "chat"  # bypass validation, as before
     lite.post(BASE + "/sync", headers=lite.h)
-    mine = [(m["model_name"], m["model_info"]["dgxmm_id"]) for m in lite.fake.models if m["model_info"].get("dgxmm_id")]
-    assert mine == [("chat", str(a["id"]))]
-    assert lite.get(f"{DEP}/{b['id']}").json()["litellm_status"] == "error"
+    mine = sorted((m["model_name"], m["model_info"]["dgxmm_id"]) for m in lite.fake.models if m["model_info"].get("dgxmm_id"))
+    assert mine == [("chat", str(a["id"])), ("chat", str(b["id"]))]
+    assert lite.get(f"{DEP}/{b['id']}").json()["litellm_status"] == "synced"
     j = lite.get(f"{DEP}/{b['id']}/litellm").json()
-    assert j["registered"] is False and j["error"]["code"] == "model_name_conflict" and "a" in j["error"]["message"]
+    assert j["registered"] is True
 
 
 @pytest.mark.parametrize("alias", ["a", "A.b_c-d:e/f", "x" * 64])
@@ -267,20 +276,16 @@ def by_id(c, dep_id):
     return next(d for d in c.get(DEP).json() if d["id"] == dep_id)
 
 
-def test_list_has_litellm_error_for_name_conflict(lite):
+def test_list_has_no_litellm_error_for_replicas(lite):
     from dgxmm.db import Deployment
     a = deploy(lite, lite.h, "a", alias="chat")
     b = deploy(lite, lite.h, "b", alias="chat-b")
     assert wait(lite, a["id"], "ready") and wait(lite, b["id"], "ready")
+    with lite.ctx.db.session() as s:
+        s.get(Deployment, b["id"]).alias = "chat"  # same model_ref: replica, not a conflict
     lite.post(BASE + "/sync", headers=lite.h)
     assert by_id(lite, a["id"])["litellm_error"] is None and by_id(lite, b["id"])["litellm_error"] is None
-    with lite.ctx.db.session() as s:
-        s.get(Deployment, b["id"]).alias = "chat"  # bypass validation
-    lite.post(BASE + "/sync", headers=lite.h)
-    err = by_id(lite, b["id"])["litellm_error"]
-    assert err["code"] == "model_name_conflict" and "deployment a" in err["message"]
-    assert by_id(lite, a["id"])["litellm_error"] is None
-    assert lite.get(f"{DEP}/{b['id']}").json()["litellm_error"] == err  # detail view and SSE payloads too
+    assert lite.get(f"{DEP}/{b['id']}").json()["litellm_error"] is None
 
 
 def test_list_has_litellm_error_for_failed_sync_on_ready_deployments_only(lite):

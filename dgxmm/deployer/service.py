@@ -419,7 +419,14 @@ class Deployer:
             return False
         roots = [Path(m.local).resolve() for m in self.settings.gguf_roots] + [Path(self.settings.hf_cache.local).resolve()]
         # Accept if: absolute path, has .gguf suffix, and the resolved path is under an allowed root
-        return p.is_absolute() and p.suffix.lower() == ".gguf" and any(r in p_resolved.parents for r in roots)
+        if p.is_absolute() and p.suffix.lower() == ".gguf" and any(r in p_resolved.parents for r in roots):
+            return True
+        # .basalt packs live under a node's HF cache (<hf_cache>/basalt/<name>.basalt), recorded by the inventory
+        # scanner as the node's host path. Accept an absolute .basalt path under any configured node's cache.
+        if p.is_absolute() and p.suffix.lower() == ".basalt":
+            basalt_roots = [Path(n.hf_cache_host).resolve() for n in self.settings.all_nodes() if n.hf_cache_host]
+            return any(r in p_resolved.parents for r in basalt_roots)
+        return False
 
     def _transition(self, dep_id: int, to: str, message: str = "", log_tail: str | None = None,
                     actor: str | None = None, **fields) -> dict:
@@ -796,7 +803,7 @@ class Deployer:
                 raise DeployError("name_in_use", f"a deployment named {req.name} already exists", 409)
         # System deployments are never registered in LiteLLM, so they neither hold nor need a model name.
         model_name = None if system else req.alias or prep.engine.served_name(prep.cfg, req.model_ref)
-        self.require_model_name(model_name, None)
+        self.require_model_name(model_name, None, req.model_ref)
         await self.require_not_foreign(model_name)
         if system:
             self._require_single_system(req.engine)
@@ -806,7 +813,7 @@ class Deployer:
         # while holding the lock that every local deploy, restart and wake needs)
         unmanaged = await self._remote_unmanaged_ports(node) if remote else set()
         async with self.mem_lock:
-            self.require_model_name(model_name, None)  # again under the lock: concurrent deploys
+            self.require_model_name(model_name, None, req.model_ref)  # again under the lock: concurrent deploys
             if system:
                 self._require_single_system(req.engine)
             budget = self._node_budget(node, await self.budget.refresh())
@@ -1454,7 +1461,7 @@ class Deployer:
             unmanaged = await self._remote_unmanaged_ports(node) if remote else set()  # before mem_lock
             async with self.mem_lock:
                 if not dep.system:
-                    self.require_model_name(dep.alias or prep.engine.served_name(prep.cfg, ref), dep_id)
+                    self.require_model_name(dep.alias or prep.engine.served_name(prep.cfg, ref), dep_id, ref)
                 budget = self._node_budget(node, await self.budget.refresh())
                 fit = check_fit(prep.estimate, budget)
                 if not fit.fits:
@@ -1865,7 +1872,7 @@ class Deployer:
                     raise DeployError("not_sleeping", f"deployment is {dep.state}", 409)
                 engine = self.engines[dep.engine]
                 async with self.mem_lock:
-                    self.require_model_name(self._model_name(dep), dep_id)
+                    self.require_model_name(self._model_name(dep), dep_id, dep.model_ref)
                     local = await self.budget.refresh()
                     for node in cluster.nodes_of(dep) if cluster.is_cluster(dep) else [self._node_of(dep)]:
                         budget = self._node_budget(node, local)
@@ -1930,22 +1937,26 @@ class Deployer:
     def _model_name(self, d: Deployment) -> str | None:
         return d.alias or self._served_name(d)
 
-    def model_name_holder(self, model_name: str, dep_id: int | None) -> Deployment | None:
+    def model_name_holder(self, model_name: str, dep_id: int | None, model_ref: str | None = None) -> Deployment | None:
         """The other deployment that owns ``model_name``: any deployment whose alias it is (aliases are reserved
         while the deployment exists, whatever its state), or an active deployment registered under it.
-        Removing a deployment deletes its row, which frees its alias."""
+        Removing a deployment deletes its row, which frees its alias. A deployment with the same
+        ``model_ref`` is a replica of the requester, not a conflict: replicas share one LiteLLM model
+        name so the router load-balances between them."""
         with self.db.session() as s:
             for d in s.scalars(select(Deployment).where(Deployment.id != (dep_id or -1)).order_by(Deployment.id)):
                 if d.system:
                     continue  # never registered in LiteLLM
                 if d.alias == model_name or (d.state in self.NAME_HOLDING_STATES and self._model_name(d) == model_name):
+                    if model_ref is not None and d.model_ref == model_ref:
+                        continue  # replica of the same underlying model
                     return d
         return None
 
-    def require_model_name(self, model_name: str | None, dep_id: int | None) -> None:
+    def require_model_name(self, model_name: str | None, dep_id: int | None, model_ref: str | None = None) -> None:
         if not model_name:
             return
-        d = self.model_name_holder(model_name, dep_id)
+        d = self.model_name_holder(model_name, dep_id, model_ref)
         if d is not None:
             raise DeployError("model_name_taken",
                               f"the model name {model_name} is already used by deployment {d.name} ({d.state}); "
@@ -1972,9 +1983,9 @@ class Deployer:
             raise DeployError("invalid_alias", "model name must be 1-64 characters: letters, digits and . _ : / -", 422)
         dep = self._require(dep_id)
         if alias is not None:
-            self.require_model_name(alias, dep_id)
+            self.require_model_name(alias, dep_id, dep.model_ref)
         elif dep.state in self.NAME_HOLDING_STATES:
-            self.require_model_name(self._served_name(dep), dep_id)
+            self.require_model_name(self._served_name(dep), dep_id, dep.model_ref)
         self._set_alias(dep_id, alias)
         return self.view(dep_id)
 

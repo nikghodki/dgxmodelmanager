@@ -174,6 +174,7 @@ def stack(settings, db, fake_hf_repo):
     from tests.fakes import FakeDockerClient, FakeEngines, FakeProbe
 
     fake_hf_repo("Qwen/Qwen3-Tiny", config=QWEN_TINY, files={"model.safetensors": 2 * GIB})
+    fake_hf_repo("OtherOrg/Other-Model", config=QWEN_TINY, files={"model.safetensors": 2 * GIB})
     fake_hf_repo("org/big-model", config=QWEN_TINY, files={"model.safetensors": 45 * GIB})
     fake_hf_repo("org/partial", config=QWEN_TINY, incomplete=True)
     inv = InventoryService(settings)
