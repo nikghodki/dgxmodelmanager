@@ -948,8 +948,22 @@ class Deployer:
             try:
                 prep = self.prepare(dep.engine, dep.model_ref, dep.config)
             except DeployError as e:
-                self._fail_queued(dep_id, f"cannot start: {e.message}")
-                return False
+                if e.code in ("model_incomplete", "model_not_found"):
+                    # The inventory record can be stale: a node-probe stat hiccup records a healthy
+                    # pack as a 0-byte stub, or drops it entirely, and only the periodic rescan
+                    # (inventory_interval_s) fixes it -- a window of spurious wake failures.
+                    # Refresh once and retry before failing the request.
+                    log.info("inventory record for %s looks %s; refreshing before failing the wake",
+                             dep.model_ref, e.code)
+                    await asyncio.to_thread(self.inventory.refresh)
+                    try:
+                        prep = self.prepare(dep.engine, dep.model_ref, dep.config)
+                    except DeployError:
+                        self._fail_queued(dep_id, f"cannot start: {e.message}")
+                        return False
+                else:
+                    self._fail_queued(dep_id, f"cannot start: {e.message}")
+                    return False
             if cluster.is_cluster(dep):
                 return await cluster.launch_queued(self, dep, prep)
             node = self._node_of(dep)
