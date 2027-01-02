@@ -637,12 +637,11 @@ class LiteLLMSync:
 
     def desired(self) -> dict[tuple[str, str], tuple[str, str, str, dict | None]]:
         """(deployment id, model name) -> (api_base, served name, api_key, extra litellm_params). One entry per
-        deployment that ``registers``: always-on ones point at the engine, on-demand ones at the gateway. Never two
-        backends under one model name: the Deployer prevents that, but if it happens anyway the oldest deployment
-        keeps the name and the others are recorded in ``self.conflicts``. On-demand deployments are left out while
+        deployment that ``registers``: always-on ones point at the engine, on-demand ones at the gateway. Several
+        deployments may share one model name (replicas of the same underlying model): each gets its own entry,
+        keyed by deployment id, and LiteLLM load-balances between them. On-demand deployments are left out while
         the on-demand key is missing (``self.ondemand`` says why); ``_sync`` leaves their entries untouched."""
         want: dict[tuple[str, str], tuple[str, str, str, dict | None]] = {}
-        owner: dict[str, dict] = {}
         conflicts: dict[int, str] = {}
         ondemand: dict[int, str | None] = {}
         key: str | None = None
@@ -659,11 +658,6 @@ class LiteLLMSync:
             if not on_demand and not v["port"]:
                 continue
             name = v["alias"] or v["served_name"]
-            if name in owner:
-                conflicts[v["id"]] = (f"model name {name} is already registered for deployment {owner[name]['name']}; "
-                                      "give this deployment a different model name")
-                continue
-            owner[name] = v
             if on_demand:
                 if not key_read:
                     key, key_err = self._ondemand_key()

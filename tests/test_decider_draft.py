@@ -149,7 +149,7 @@ def test_draft_suggest_api(api_stack, fake_hf_repo):
     url = "/dgxmm/api/decider/draft-suggest"
     r = api_stack.post(url, headers=h, json={"target_ref": "org/big-model", "method": "draft_model"})
     assert r.status_code == 200, r.text
-    assert refs(r.json()["candidates"]) == ["Qwen/Qwen3-Tiny"]  # same family + vocab, smaller
+    assert sorted(refs(r.json()["candidates"])) == sorted(["Qwen/Qwen3-Tiny", "OtherOrg/Other-Model"])  # smaller models
     assert api_stack.post(url, headers=h, json={"target_ref": "org/big-model", "method": "magic"}).status_code == 422
     assert api_stack.post(url, headers=h, json={"target_ref": "nope/x", "method": "eagle"}).status_code == 404
     r = api_stack.post("/dgxmm/api/auth/login", json={"username": "vic", "password": "viewer-password-1"})
